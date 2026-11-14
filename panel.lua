@@ -11,10 +11,14 @@ local focusedOnce = false
 local pendingFocus = false
 local pageReady = false
 local currentQuery = ""
+local currentKind = "all"
 local targetBundle
 local hsApp
 local lastFrame
-local lastGen, lastQuery
+local lastGen, lastQuery, lastKind
+local sentThumbs = {}
+local pasteScheduled = false
+local hideTimer, pasteTimer
 local fontScale = tonumber(hs.settings.get("ClipHistory.fontScale")) or 1
 
 local UI_PATH = (os.getenv("HOME") or "") .. "/.hammerspoon/ClipHistory/ui/panel.html"
@@ -67,19 +71,79 @@ local function keywords(q)
   return out
 end
 
+local function decodePaths(json)
+  if type(json) ~= "string" or json == "" then return {} end
+  local ok, paths = pcall(hs.json.decode, json)
+  if ok and type(paths) == "table" then return paths end
+  return {}
+end
+
+local function baseName(p)
+  return p:match("([^/]+)/*$") or p
+end
+
+local function anyExists(paths)
+  for _, p in ipairs(paths) do
+    if hs.fs.attributes(p) then return true end
+  end
+  return false
+end
+
+local function fileLabel(paths)
+  if #paths == 0 then return "文件已不存在" end
+  if #paths == 1 then return baseName(paths[1]) end
+  local names = {}
+  for i = 1, math.min(3, #paths) do names[i] = baseName(paths[i]) end
+  local suffix = #paths > 3 and "等" or ""
+  return #paths .. " 个文件\u{00A0}\u{00A0}" .. table.concat(names, "、") .. suffix
+end
+
+local function toast(text)
+  if wv and pageReady then
+    local ok, err = pcall(function()
+      wv:evaluateJavaScript("window.toast && window.toast(" .. hs.json.encode(text) .. ")")
+    end)
+    if not ok then log.e("toast failed: " .. tostring(err)) end
+  end
+end
+
 local function buildPayload()
   local gen = db.generation()
-  local rows = db.search(keywords(currentQuery))
-  local payload = { items = {}, total = db.count(), query = currentQuery }
+  local kw = currentKind == "image" and {} or keywords(currentQuery)
+  local rows = db.search(kw, nil, currentKind)
+  local payload = {
+    items = {},
+    total = db.count(kw, currentKind),
+    query = currentKind == "image" and "" or currentQuery,
+    kind = currentKind,
+  }
   for _, r in ipairs(rows) do
-    payload.items[#payload.items + 1] = {
-      id = tonumber(r.id),
-      body = clipBody(r.body),
+    local id = tonumber(r.id)
+    local kind = r.kind or "text"
+    local entry = {
+      id = id,
+      kind = kind,
       src = r.src_name or "未知",
       ts = tonumber(r.created_at),
     }
+    if kind == "image" then
+      if r.thumb and not sentThumbs[id] then entry.thumb = r.thumb end
+    elseif kind == "file" then
+      local paths = decodePaths(r.paths)
+      entry.body = fileLabel(paths)
+      entry.missing = not anyExists(paths)
+    else
+      entry.body = clipBody(r.body or "")
+    end
+    payload.items[#payload.items + 1] = entry
   end
   return payload, gen
+end
+
+local function markThumbs(payload)
+  for _, it in ipairs(payload.items) do
+    if it.thumb then sentThumbs[it.id] = true end
+  end
 end
 
 local function sendItems()
@@ -89,7 +153,8 @@ local function sendItems()
     wv:evaluateJavaScript("window.render(" .. hs.json.encode(payload) .. ")")
   end)
   if ok then
-    lastGen, lastQuery = gen, currentQuery
+    lastGen, lastQuery, lastKind = gen, currentQuery, currentKind
+    markThumbs(payload)
   else
     log.e("render failed: " .. tostring(err))
   end
@@ -163,8 +228,15 @@ local function startDrag(px, py)
   dragTap:start()
 end
 
+local function cancelDelayed()
+  if hideTimer then hideTimer:stop(); hideTimer = nil end
+  if pasteTimer then pasteTimer:stop(); pasteTimer = nil end
+  pasteScheduled = false
+end
+
 local function hide(restoreFocus)
   if not visible then return end
+  cancelDelayed()
   stopDrag(false)
   visible = false
   focusedOnce = false
@@ -176,20 +248,66 @@ local function hide(restoreFocus)
   end
 end
 
+local function setText(body)
+  hs.pasteboard.setContents(body)
+  capture.markSelfWrite()
+end
+
+local function setImage(item)
+  if not (item.data and item.uti) then return false end
+  local ok = hs.pasteboard.writeDataForUTI(nil, item.uti, item.data, false)
+  if ok then capture.markSelfWrite() end
+  return ok
+end
+
+local function existingPaths(item)
+  local paths = decodePaths(item.paths)
+  local exist = {}
+  for _, p in ipairs(paths) do
+    if hs.fs.attributes(p) then exist[#exist + 1] = p end
+  end
+  return paths, exist
+end
+
+local function setFiles(paths)
+  if #paths == 0 then return false end
+  local urls = {}
+  for _, p in ipairs(paths) do urls[#urls + 1] = hs.sharing.fileURL(p) end
+  local ok = hs.pasteboard.writeObjects(urls)
+  if ok then capture.markSelfWrite() end
+  return ok
+end
+
 local function copyItem(id)
   local item = db.get(id)
   if not item then return end
-  hs.pasteboard.setContents(item.body)
-  capture.markSelfWrite()
-  hide(true)
+  local kind = item.kind or "text"
+
+  if kind == "text" then
+    setText(item.body)
+    hide(true)
+  elseif kind == "image" then
+    if not setImage(item) then toast("写入剪贴板失败"); return end
+    hide(true)
+  elseif kind == "file" then
+    local paths, exist = existingPaths(item)
+    if #exist == 0 then toast("文件已不存在"); return end
+    if not setFiles(exist) then toast("写入剪贴板失败"); return end
+    if #exist < #paths then
+      toast(string.format("已复制 %d/%d 个文件（%d 个已不存在）", #exist, #paths, #paths - #exist))
+      hideTimer = hs.timer.doAfter(1.8, function()
+        hideTimer = nil
+        hide(true)
+      end)
+    else
+      hide(true)
+    end
+  end
 end
 
-local function pasteItem(id)
-  local item = db.get(id)
-  if not item then return end
-  hs.pasteboard.setContents(item.body)
-  capture.markSelfWrite()
-
+local function performPaste()
+  pasteScheduled = false
+  if not visible then return end
   local target = targetBundle and hs.application.get(targetBundle) or nil
   hide(false)
   if not target then return end
@@ -208,6 +326,35 @@ local function pasteItem(id)
   hs.timer.doAfter(0.02, attempt)
 end
 
+local function pasteItem(id)
+  if pasteScheduled then return end
+  local item = db.get(id)
+  if not item then return end
+  local kind = item.kind or "text"
+
+  if kind == "text" then
+    setText(item.body)
+    performPaste()
+  elseif kind == "image" then
+    if not setImage(item) then toast("写入剪贴板失败"); return end
+    performPaste()
+  elseif kind == "file" then
+    local paths, exist = existingPaths(item)
+    if #exist == 0 then toast("文件已不存在"); return end
+    if not setFiles(exist) then toast("写入剪贴板失败"); return end
+    if #exist < #paths then
+      toast(string.format("已粘贴 %d/%d 个文件（%d 个已不存在）", #exist, #paths, #paths - #exist))
+      pasteScheduled = true
+      pasteTimer = hs.timer.doAfter(1.8, function()
+        pasteTimer = nil
+        performPaste()
+      end)
+    else
+      performPaste()
+    end
+  end
+end
+
 local function onMessage(msg)
   local body = type(msg) == "table" and (msg.body or msg) or nil
   if type(body) ~= "table" then return end
@@ -218,11 +365,17 @@ local function onMessage(msg)
     applyFontScale()
     if visible then focusSearch() end
   elseif t == "search" then
-    currentQuery = tostring(body.q or "")
+    if currentKind ~= "image" then
+      currentQuery = tostring(body.q or "")
+      sendItems()
+    end
+  elseif t == "filter" then
+    currentKind = tostring(body.kind or "all")
+    if currentKind == "image" then currentQuery = "" end
     sendItems()
   elseif t == "expand" then
     local item = db.get(body.id)
-    if item and wv then
+    if item and (item.kind or "text") == "text" and wv then
       local text, truncated = expandBody(item.body)
       wv:evaluateJavaScript("window.expand(" .. hs.json.encode({
         id = tonumber(item.id),
@@ -248,6 +401,8 @@ local function onMessage(msg)
 end
 
 local function create()
+  sentThumbs = {}
+  lastGen, lastQuery, lastKind = nil, nil, nil
   uc = hs.webview.usercontent.new("cliphistory")
   uc:setCallback(onMessage)
 
@@ -290,6 +445,7 @@ function M.start()
 end
 
 function M.stop()
+  cancelDelayed()
   stopDrag(false)
   if wakeWatcher then
     wakeWatcher:stop()
@@ -299,11 +455,13 @@ function M.stop()
     wv:delete()
     wv = nil
   end
+  sentThumbs = {}
   pageReady = false
   visible = false
   focusedOnce = false
   pendingFocus = false
-  lastGen, lastQuery = nil, nil
+  pasteScheduled = false
+  lastGen, lastQuery, lastKind = nil, nil, nil
 end
 
 local function framesEqual(a, b)
@@ -325,10 +483,12 @@ end
 
 function M.show()
   if not wv then create() end
+  cancelDelayed()
   local front = hs.application.frontmostApplication()
   targetBundle = front and front:bundleID()
 
   currentQuery = ""
+  currentKind = "all"
   focusedOnce = false
   pendingFocus = true
 
@@ -340,10 +500,15 @@ function M.show()
 
   -- 面板出现前先在隐藏状态把内容准备好，显示时直接是成品
   if pageReady then
-    if db.generation() ~= lastGen or lastQuery ~= "" then
+    if db.generation() ~= lastGen or lastQuery ~= "" or lastKind ~= "all" then
       local payload, gen = buildPayload()
-      wv:evaluateJavaScript("window.prepare(" .. hs.json.encode(payload) .. ")")
-      lastGen, lastQuery = gen, currentQuery
+      local ok = pcall(function()
+        wv:evaluateJavaScript("window.prepare(" .. hs.json.encode(payload) .. ")")
+      end)
+      if ok then
+        lastGen, lastQuery, lastKind = gen, "", "all"
+        markThumbs(payload)
+      end
     else
       wv:evaluateJavaScript("window.prepareEmpty()")
     end
@@ -366,6 +531,10 @@ end
 
 function M.isVisible()
   return visible
+end
+
+function M.refresh()
+  if visible then sendItems() end
 end
 
 function M.frame()

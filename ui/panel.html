@@ -18,6 +18,7 @@
   #app { height: 100%; }
 
   .clip-panel {
+    position: relative;
     width: 100%; height: 100%;
     display: flex; flex-direction: column;
     background: var(--color-bg-2);
@@ -35,6 +36,16 @@
   .panel-head .arco-input-wrapper { border-radius: 8px; }
   .panel-head .arco-input { font-size: calc(14px * var(--fs)); }
   .panel-head input { user-select: text; }
+
+  .filter-row { display: flex; gap: 6px; margin-top: 8px; }
+  .filter-row button {
+    flex: none; border: none; border-radius: 999px; cursor: default;
+    padding: 2px 10px; font-family: inherit; font-weight: 400;
+    font-size: calc(12px * var(--fs)); line-height: calc(20px * var(--fs));
+    color: var(--color-text-2); background: var(--color-fill-2);
+  }
+  .filter-row button:hover { background: var(--color-fill-3); }
+  .filter-row button.active { color: #fff; background: rgb(var(--primary-6)); }
 
   .panel-body {
     flex: 1; min-height: 0; padding: 6px 8px;
@@ -73,6 +84,22 @@
     white-space: pre-wrap; overflow-wrap: anywhere;
     overflow: visible; text-overflow: clip;
   }
+  .row-body.line { display: flex; align-items: center; gap: 10px; }
+  .row-thumb, .row-file-icon {
+    width: 48px; height: 48px; flex: none;
+    border-radius: 6px; border: 1px solid var(--color-border-1);
+    background: var(--color-fill-1);
+  }
+  .row-thumb { object-fit: cover; }
+  .row-file-icon {
+    display: flex; align-items: center; justify-content: center; color: var(--color-text-3);
+  }
+  .row-line-text {
+    flex: 1; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .clip-row.selected .row-line-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .row-missing { color: var(--color-text-3); }
   .row-more { margin-top: 4px; font-size: calc(11px * var(--fs)); line-height: calc(16px * var(--fs)); color: var(--color-text-3); }
   mark {
     padding: 0 1px; border-radius: 2px; color: inherit;
@@ -100,6 +127,14 @@
     background: var(--color-fill-2); color: var(--color-text-2);
   }
   .hints .sep { color: var(--color-text-4); }
+
+  .clip-toast {
+    position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%);
+    max-width: calc(100% - 32px); padding: 6px 12px; border-radius: 8px;
+    background: rgba(0, 0, 0, .78); color: #fff;
+    font-size: calc(12px * var(--fs)); line-height: calc(18px * var(--fs));
+    pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 </style>
 </head>
 <body>
@@ -111,7 +146,8 @@
         v-model="keyword"
         size="large"
         allow-clear
-        placeholder="搜索剪贴板历史"
+        :disabled="kind === 'image'"
+        :placeholder="kind === 'image' ? '图片不支持文本搜索' : '搜索剪贴板历史'"
       >
         <template #prefix>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -120,6 +156,15 @@
           </svg>
         </template>
       </a-input>
+      <div class="filter-row">
+        <button
+          v-for="f in filters"
+          :key="f.key"
+          type="button"
+          :class="{ active: kind === f.key }"
+          @click.stop="setFilter(f.key)"
+        >{{ f.label }}</button>
+      </div>
     </div>
 
     <div class="panel-body">
@@ -139,10 +184,36 @@
             <span class="row-src">{{ item.src }}</span>
             <span class="row-time">{{ relTime(item.ts) + '\u00A0\u00A0' + fmtTime(item.ts) }}</span>
           </div>
-          <div class="row-body">
-            <template v-for="(seg, i) in highlight(item.body)" :key="i">
-              <mark v-if="seg.hit">{{ seg.t }}</mark>
-              <template v-else>{{ seg.t }}</template>
+          <div class="row-body" :class="{ line: item.kind === 'image' || item.kind === 'file' }">
+            <template v-if="item.kind === 'image'">
+              <img v-if="item.thumbData" class="row-thumb" :src="item.thumbData" alt="">
+              <span v-else class="row-file-icon">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <rect x="2.5" y="3.5" width="15" height="13" rx="1.5" stroke="currentColor" stroke-width="1.2"></rect>
+                  <circle cx="7.5" cy="8" r="1.3" stroke="currentColor" stroke-width="1.2"></circle>
+                  <path d="m4 15 4.5-4.5 3 3L14 11l3.5 4" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+                </svg>
+              </span>
+            </template>
+            <template v-else-if="item.kind === 'file'">
+              <span class="row-file-icon">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M5 2.5h6l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-14a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+                  <path d="M11 2.5v4h4" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+                </svg>
+              </span>
+              <span class="row-line-text" :class="{ 'row-missing': item.missing }">
+                <template v-for="(seg, i) in highlight(item.body)" :key="i">
+                  <mark v-if="seg.hit">{{ seg.t }}</mark>
+                  <template v-else>{{ seg.t }}</template>
+                </template>
+              </span>
+            </template>
+            <template v-else>
+              <template v-for="(seg, i) in highlight(item.body)" :key="i">
+                <mark v-if="seg.hit">{{ seg.t }}</mark>
+                <template v-else>{{ seg.t }}</template>
+              </template>
             </template>
           </div>
           <div v-if="item.id === selectedId && item.truncated" class="row-more">内容过长，仅显示前 2 万字</div>
@@ -165,6 +236,8 @@
         <kbd>Esc</kbd>关闭
       </span>
     </div>
+
+    <div v-if="toastText" class="clip-toast">{{ toastText }}</div>
   </section>
 </div>
 
@@ -185,13 +258,24 @@
       const total = ref(0);
       const keyword = ref('');
       const query = ref('');
+      const kind = ref('all');
       const selectedId = ref(null);
       const searchEl = ref(null);
+      const filters = [
+        { key: 'all', label: '全部' },
+        { key: 'text', label: '文本' },
+        { key: 'image', label: '图片' },
+        { key: 'file', label: '文件' }
+      ];
+      const thumbCache = new Map();
+      const toastText = ref('');
 
       let debounceTimer = null;
+      let toastTimer = null;
       let pendingIndex = -1;
 
       watch(keyword, val => {
+        if (kind.value === 'image') return;
         clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
           const q = val.trim();
@@ -209,7 +293,12 @@
       });
 
       const selectedItem = computed(() => items.value.find(it => it.id === selectedId.value) || null);
-      const emptyText = computed(() => total.value ? '没有匹配的记录' : '还没有剪贴板记录');
+      const emptyText = computed(() => {
+        if (total.value) return '没有匹配的记录';
+        if (kind.value === 'image') return '还没有图片记录';
+        if (kind.value === 'file') return '还没有文件记录';
+        return '还没有剪贴板记录';
+      });
 
       function relTime(ts) {
         const d = Date.now() - ts * 1000;
@@ -232,7 +321,7 @@
       }
 
       function requestExpand(item) {
-        if (!item || item.expanded || item.expanding) return;
+        if (!item || item.kind !== 'text' || item.expanded || item.expanding) return;
         item.expanding = true;
         post('expand', { id: item.id });
       }
@@ -242,6 +331,27 @@
         selectedId.value = item.id;
         requestExpand(item);
       }
+
+      function setFilter(k) {
+        if (kind.value === k) return;
+        kind.value = k;
+        selectedId.value = null;
+        if (k === 'image') {
+          clearTimeout(debounceTimer);
+          keyword.value = '';
+          query.value = '';
+        }
+        post('filter', { kind: k });
+        nextTick(focusSearch);
+      }
+
+      function toast(msg) {
+        toastText.value = msg;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toastText.value = ''; }, 2000);
+      }
+
+      window.toast = toast;
 
       function scrollSelectedIntoView() {
         const body = document.querySelector('.panel-body');
@@ -357,13 +467,18 @@
       }
 
       function applyItems(payload) {
-        items.value = (payload.items || []).map(it => Object.assign({}, it));
+        items.value = (payload.items || []).map(it => {
+          if (it.thumb) thumbCache.set(it.id, it.thumb);
+          return Object.assign({}, it, { thumbData: thumbCache.get(it.id) || null });
+        });
         total.value = payload.total || 0;
+        if (payload.kind) kind.value = payload.kind;
       }
 
       function clearInput() {
         query.value = '';
         keyword.value = '';
+        kind.value = 'all';
         selectedId.value = null;
         pendingIndex = -1;
       }
@@ -418,13 +533,15 @@
         document.removeEventListener('keydown', onDocKeydown);
         window.removeEventListener('focus', focusSearch);
         clearTimeout(debounceTimer);
+        clearTimeout(toastTimer);
       });
 
       return {
         items, total, keyword, selectedId, searchEl,
+        kind, filters, toastText,
         selectedItem, emptyText,
         relTime, fmtTime, highlight, select, paste, copySelected, deleteSelected,
-        onKeydown, focusSearch, onMouseDown
+        setFilter, onKeydown, focusSearch, onMouseDown
       };
     }
   }).use(ArcoVue).mount('#app');

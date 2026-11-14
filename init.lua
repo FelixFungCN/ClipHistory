@@ -5,6 +5,12 @@ local panel = require("ClipHistory.panel")
 
 local M = {}
 local hotkey
+local cleanupTimer
+
+local function cleanup()
+  local n = db.cleanupBinary(config.binaryRetentionDays)
+  if n > 0 then panel.refresh() end
+end
 
 function M.start()
   hs.accessibilityState(true)
@@ -12,6 +18,8 @@ function M.start()
   if not ok then error("db open failed: " .. tostring(err)) end
   capture.start()
   panel.start()
+  cleanup()
+  cleanupTimer = hs.timer.doEvery(24 * 60 * 60, cleanup)
 
   hotkey = hs.hotkey.bind(config.hotkey.mods, config.hotkey.key, function()
     panel.toggle()
@@ -19,6 +27,10 @@ function M.start()
 end
 
 function M.stop()
+  if cleanupTimer then
+    cleanupTimer:stop()
+    cleanupTimer = nil
+  end
   capture.stop()
   panel.stop()
   if hotkey then

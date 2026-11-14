@@ -29,6 +29,64 @@ local function rows(sql)
   return out
 end
 
+local CREATE_V2 = [[
+  CREATE TABLE IF NOT EXISTS items (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT    NOT NULL DEFAULT 'text',
+    body       TEXT    NOT NULL DEFAULT '',
+    data       BLOB,
+    uti        TEXT,
+    paths      TEXT,
+    thumb      TEXT,
+    hash       TEXT    NOT NULL DEFAULT '',
+    src_bundle TEXT,
+    src_name   TEXT,
+    created_at INTEGER NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_items_hash ON items(hash);
+  CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC);
+]]
+
+local function backfillHashes()
+  local updates = {}
+  local stmt = db:prepare("SELECT id, body FROM items WHERE hash = ''")
+  if stmt then
+    for row in stmt:nrows() do
+      updates[#updates + 1] = { id = tonumber(row.id), hash = hs.hash.SHA256(row.body or "") }
+    end
+    stmt:finalize()
+  end
+  if #updates == 0 then return end
+
+  local up = db:prepare("UPDATE items SET hash = ? WHERE id = ?")
+  if not up then return end
+  db:exec("BEGIN")
+  for _, u in ipairs(updates) do
+    up:bind_values(u.hash, u.id)
+    up:step()
+    up:reset()
+  end
+  up:finalize()
+  db:exec("COMMIT")
+end
+
+local function migrateV1()
+  local alters = {
+    "ALTER TABLE items ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'",
+    "ALTER TABLE items ADD COLUMN data BLOB",
+    "ALTER TABLE items ADD COLUMN uti TEXT",
+    "ALTER TABLE items ADD COLUMN paths TEXT",
+    "ALTER TABLE items ADD COLUMN thumb TEXT",
+    "ALTER TABLE items ADD COLUMN hash TEXT NOT NULL DEFAULT ''",
+  }
+  for _, sql in ipairs(alters) do db:exec(sql) end
+  db:exec("CREATE INDEX IF NOT EXISTS idx_items_hash ON items(hash)")
+  db:exec("CREATE INDEX IF NOT EXISTS idx_items_created ON items(created_at DESC)")
+  backfillHashes()
+  db:exec("PRAGMA user_version = 2;")
+end
+
 function M.open(path, retried)
   local d, err = sqlite3.open(path)
   if not d then return nil, err end
@@ -55,18 +113,11 @@ function M.open(path, retried)
   if v[1] then version = tonumber(v[1].user_version) or 0 end
 
   if version == 0 then
-    db:exec([[
-      CREATE TABLE IF NOT EXISTS items (
-        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-        body       TEXT    NOT NULL,
-        src_bundle TEXT,
-        src_name   TEXT,
-        created_at INTEGER NOT NULL,
-        size_bytes INTEGER NOT NULL
-      );
-    ]])
-    db:exec("PRAGMA user_version = 1;")
-  elseif version ~= 1 then
+    db:exec(CREATE_V2)
+    db:exec("PRAGMA user_version = 2;")
+  elseif version == 1 then
+    migrateV1()
+  elseif version ~= 2 then
     return nil, "unknown schema version " .. tostring(version)
   end
 
@@ -80,27 +131,42 @@ function M.close()
   if db then db:close(); db = nil end
 end
 
-local function lastItem()
-  local r = rows("SELECT id, body FROM items ORDER BY id DESC LIMIT 1")
-  return r[1]
+local function findByHash(hash)
+  if not hash or hash == "" then return nil end
+  local stmt = db:prepare("SELECT id FROM items WHERE hash = ? ORDER BY created_at DESC, id DESC LIMIT 1")
+  if not stmt then return nil end
+  stmt:bind_values(hash)
+  local row
+  for r in stmt:nrows() do row = r end
+  stmt:finalize()
+  return row and tonumber(row.id)
 end
 
 function M.insert(item)
   local now = os.time()
-  local last = lastItem()
-  if last and last.body == item.body then
-    local stmt = db:prepare("UPDATE items SET created_at = ?, src_bundle = ?, src_name = ? WHERE id = ?")
+  local hash = item.hash or ""
+  local existing = findByHash(hash)
+
+  if existing then
+    local stmt = db:prepare([[UPDATE items
+      SET created_at = ?, src_bundle = ?, src_name = ?, body = ?, paths = ?, size_bytes = ?
+      WHERE id = ?]])
     if not stmt then return nil end
-    stmt:bind_values(now, item.src_bundle, item.src_name, last.id)
+    stmt:bind_values(now, item.src_bundle, item.src_name, item.body or "",
+      item.paths, item.size_bytes or 0, existing)
     stmt:step()
     stmt:finalize()
     generation = generation + 1
-    return tonumber(last.id)
+    return existing
   end
 
-  local stmt = db:prepare("INSERT INTO items (body, src_bundle, src_name, created_at, size_bytes) VALUES (?, ?, ?, ?, ?)")
+  local stmt = db:prepare([[INSERT INTO items
+    (kind, body, data, uti, paths, thumb, hash, src_bundle, src_name, created_at, size_bytes)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)]])
   if not stmt then return nil end
-  stmt:bind_values(item.body, item.src_bundle, item.src_name, now, #item.body)
+  stmt:bind_values(item.kind or "text", item.body or "", nil, item.uti, item.paths,
+    item.thumb, hash, item.src_bundle, item.src_name, now, item.size_bytes or 0)
+  if item.data then stmt:bind_blob(3, item.data) end
   stmt:step()
   stmt:finalize()
   generation = generation + 1
@@ -108,7 +174,8 @@ function M.insert(item)
 end
 
 function M.get(id)
-  local stmt = db:prepare("SELECT id, body, src_bundle, src_name, created_at FROM items WHERE id = ?")
+  local stmt = db:prepare([[SELECT id, kind, body, data, uti, paths, thumb,
+    src_bundle, src_name, created_at, size_bytes FROM items WHERE id = ?]])
   if not stmt then return nil end
   stmt:bind_values(tonumber(id))
   local out
@@ -117,19 +184,31 @@ function M.get(id)
   return out
 end
 
-function M.search(keywords, limit)
-  limit = limit or config.searchLimit
+local function buildWhere(keywords, kind)
   local where, binds = {}, {}
-  for _, kw in ipairs(keywords or {}) do
-    if kw ~= "" then
-      where[#where + 1] = "body LIKE ? ESCAPE '\\'"
-      binds[#binds + 1] = "%" .. escapeLike(kw) .. "%"
+  if kind == "text" or kind == "image" or kind == "file" then
+    where[#where + 1] = "kind = ?"
+    binds[#binds + 1] = kind
+  end
+  if kind ~= "image" then
+    for _, kw in ipairs(keywords or {}) do
+      if kw ~= "" then
+        where[#where + 1] = "body LIKE ? ESCAPE '\\'"
+        binds[#binds + 1] = "%" .. escapeLike(kw) .. "%"
+      end
     end
   end
+  return where, binds
+end
 
-  local sql = "SELECT id, body, src_bundle, src_name, created_at FROM items"
+function M.search(keywords, limit, kind)
+  limit = limit or config.searchLimit
+  local where, binds = buildWhere(keywords, kind)
+
+  local sql = [[SELECT id, kind, body, src_bundle, src_name, created_at, size_bytes,
+    uti, paths, thumb FROM items]]
   if #where > 0 then sql = sql .. " WHERE " .. table.concat(where, " AND ") end
-  sql = sql .. " ORDER BY id DESC LIMIT " .. limit
+  sql = sql .. " ORDER BY created_at DESC, id DESC LIMIT " .. limit
 
   local stmt = db:prepare(sql)
   if not stmt then return {} end
@@ -138,6 +217,19 @@ function M.search(keywords, limit)
   for row in stmt:nrows() do out[#out + 1] = row end
   stmt:finalize()
   return out
+end
+
+function M.count(keywords, kind)
+  local where, binds = buildWhere(keywords, kind)
+  local sql = "SELECT COUNT(*) AS n FROM items"
+  if #where > 0 then sql = sql .. " WHERE " .. table.concat(where, " AND ") end
+  local stmt = db:prepare(sql)
+  if not stmt then return 0 end
+  if #binds > 0 then stmt:bind_values(table.unpack(binds)) end
+  local n = 0
+  for row in stmt:nrows() do n = tonumber(row.n) or 0 end
+  stmt:finalize()
+  return n
 end
 
 function M.delete(id)
@@ -150,9 +242,18 @@ function M.delete(id)
   return true
 end
 
-function M.count()
-  local r = rows("SELECT COUNT(*) AS n FROM items")
-  return tonumber(r[1] and r[1].n) or 0
+function M.cleanupBinary(days)
+  days = tonumber(days) or 30
+  local cutoff = os.time() - math.floor(days * 86400)
+  local stmt = db:prepare("DELETE FROM items WHERE kind IN ('image', 'file') AND created_at < ?")
+  if not stmt then return 0 end
+  stmt:bind_values(cutoff)
+  stmt:step()
+  stmt:finalize()
+  local ok, n = pcall(function() return db:changes() end)
+  n = (ok and tonumber(n)) or 0
+  if n > 0 then generation = generation + 1 end
+  return n
 end
 
 return M

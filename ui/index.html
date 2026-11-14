@@ -43,6 +43,16 @@
   .panel-head { flex: none; padding: 12px; border-bottom: 1px solid var(--color-border-1); }
   .panel-head .arco-input-wrapper { border-radius: 8px; }
 
+  .filter-row { display: flex; gap: 6px; margin-top: 8px; }
+  .filter-row button {
+    flex: none; border: none; border-radius: 999px; cursor: default;
+    padding: 2px 10px; font-family: inherit; font-weight: 400;
+    font-size: 12px; line-height: 20px;
+    color: var(--color-text-2); background: var(--color-fill-2);
+  }
+  .filter-row button:hover { background: var(--color-fill-3); }
+  .filter-row button.active { color: #fff; background: rgb(var(--primary-6)); }
+
   .panel-body {
     flex: 1; min-height: 0; padding: 6px 8px;
     overflow-y: auto; overscroll-behavior: contain;
@@ -80,6 +90,17 @@
     white-space: pre-wrap; overflow-wrap: anywhere;
     overflow: visible; text-overflow: clip;
   }
+  .row-body.line { display: flex; align-items: center; gap: 10px; }
+  .row-thumb, .row-file-icon {
+    width: 48px; height: 48px; flex: none;
+    border-radius: 6px; border: 1px solid var(--color-border-1);
+    background: var(--color-fill-1);
+  }
+  .row-thumb { object-fit: cover; }
+  .row-file-icon { display: flex; align-items: center; justify-content: center; color: var(--color-text-3); }
+  .row-line-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .clip-row.selected .row-line-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .row-missing { color: var(--color-text-3); }
   mark {
     padding: 0 1px; border-radius: 2px; color: inherit;
     background: color-mix(in srgb, rgb(var(--primary-6)) 22%, transparent);
@@ -131,7 +152,8 @@
           v-model="keyword"
           size="large"
           allow-clear
-          placeholder="搜索剪贴板历史"
+          :disabled="kind === 'image'"
+          :placeholder="kind === 'image' ? '图片不支持文本搜索' : '搜索剪贴板历史'"
         >
           <template #prefix>
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -140,6 +162,15 @@
             </svg>
           </template>
         </a-input>
+        <div class="filter-row">
+          <button
+            v-for="f in filters"
+            :key="f.key"
+            type="button"
+            :class="{ active: kind === f.key }"
+            @click.stop="setFilter(f.key)"
+          >{{ f.label }}</button>
+        </div>
       </div>
 
       <div class="panel-body">
@@ -159,10 +190,29 @@
               <span class="row-src">{{ item.src }}</span>
               <span class="row-time">{{ relTime(item.ts) + '\u00A0\u00A0' + fmtTime(item.ts) }}</span>
             </div>
-            <div class="row-body">
-              <template v-for="(seg, i) in highlight(item.body)" :key="i">
-                <mark v-if="seg.hit">{{ seg.t }}</mark>
-                <template v-else>{{ seg.t }}</template>
+            <div class="row-body" :class="{ line: item.kind === 'image' || item.kind === 'file' }">
+              <template v-if="item.kind === 'image'">
+                <img class="row-thumb" :src="item.thumb" alt="">
+              </template>
+              <template v-else-if="item.kind === 'file'">
+                <span class="row-file-icon">
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M5 2.5h6l4 4v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-14a1 1 0 0 1 1-1Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+                    <path d="M11 2.5v4h4" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"></path>
+                  </svg>
+                </span>
+                <span class="row-line-text" :class="{ 'row-missing': item.missing }">
+                  <template v-for="(seg, i) in highlight(item.body)" :key="i">
+                    <mark v-if="seg.hit">{{ seg.t }}</mark>
+                    <template v-else>{{ seg.t }}</template>
+                  </template>
+                </span>
+              </template>
+              <template v-else>
+                <template v-for="(seg, i) in highlight(item.body)" :key="i">
+                  <mark v-if="seg.hit">{{ seg.t }}</mark>
+                  <template v-else>{{ seg.t }}</template>
+                </template>
               </template>
             </div>
           </li>
@@ -197,8 +247,10 @@
 
   const SEED = [
     { src: 'Safari',   minutes: 0,     body: 'https://arco.design/vue/docs/start' },
-    { src: 'VS Code',  minutes: 2,     body: 'hs.webview.new({ x = 120, y = 96, w = 720, h = 520 })' },
-    { src: '飞书',      minutes: 5,     body: '周会结论：剪贴板历史先做纯文本，不做富文本和图片；搜索走 LIKE 加结果上限，数据量上来再考虑 FTS5。' },
+    { src: 'Preview',  minutes: 3,     kind: 'image', thumb: '../docs/preview.png' },
+    { src: 'VS Code',  minutes: 6,     body: 'hs.webview.new({ x = 120, y = 96, w = 720, h = 520 })' },
+    { src: 'Finder',   minutes: 12,    kind: 'file', body: '3 个文件  report.pdf、chart.png、notes.txt' },
+    { src: '飞书',      minutes: 5,     body: '周会结论：剪贴板历史先做文本、图片和文件，搜索走 LIKE 加结果上限，数据量上来再考虑 FTS5。' },
     { src: 'Terminal', minutes: 18,    body: 'npm run build && rsync -av dist/ ~/Sites/clip/' },
     { src: 'Notion',   minutes: 42,    body: 'Q4 目标：把面板唤出到可输入的延迟压到 100ms 以内，搜索首屏不超过 50ms。' },
     { src: '微信',      minutes: 60,    body: '明天下午三点前把接口文档补完，辛苦。' },
@@ -208,6 +260,7 @@
     { src: 'Safari',   minutes: 1440,  body: 'A clipboard manager should feel like an extension of the keyboard: open, type two letters, hit Enter, gone.' },
     { src: 'VS Code',  minutes: 1500,  body: 'git rebase --interactive HEAD~3' },
     { src: '备忘录',    minutes: 2880,  body: '待办：1. 改 spec 2. 接 hs.sqlite3 3. 做粘贴时序 4. 写 README' },
+    { src: 'Finder',   minutes: 3000,  kind: 'file', body: '文件已不存在', missing: true },
     { src: 'Chrome',   minutes: 4320,  body: '“Simplicity is prerequisite for reliability.” — Edsger W. Dijkstra' },
     { src: '未知',      minutes: 5760,  body: '{ "name": "cliphistory", "version": "1.0.0", "private": true }' }
   ];
@@ -215,10 +268,13 @@
   let seq = 0;
   const seed = () => SEED.map(it => ({
     id: ++seq,
+    kind: it.kind || 'text',
     src: it.src,
     ts: Date.now() - it.minutes * 60000,
-    body: it.body,
-    lower: it.body.toLowerCase()
+    body: it.body || '',
+    lower: (it.body || '').toLowerCase(),
+    thumb: it.thumb || null,
+    missing: !!it.missing
   }));
 
   createApp({
@@ -226,12 +282,20 @@
       const items = ref(seed());
       const keyword = ref('');
       const query = ref('');
+      const kind = ref('all');
       const selectedId = ref(null);
       const event = ref('面板就绪 · 输入即搜，Enter 粘贴');
       const searchEl = ref(null);
+      const filters = [
+        { key: 'all', label: '全部' },
+        { key: 'text', label: '文本' },
+        { key: 'image', label: '图片' },
+        { key: 'file', label: '文件' }
+      ];
 
       let debounceTimer = null;
       watch(keyword, val => {
+        if (kind.value === 'image') return;
         clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => { query.value = val.trim().toLowerCase(); }, 100);
       });
@@ -244,14 +308,20 @@
       });
       const total = computed(() => items.value.length);
       const filtered = computed(() => {
+        let list = items.value;
+        if (kind.value !== 'all') list = list.filter(it => it.kind === kind.value);
         const ks = kws.value;
-        const list = ks.length
-          ? items.value.filter(it => ks.every(k => it.lower.includes(k)))
-          : items.value;
+        if (kind.value !== 'image' && ks.length) {
+          list = list.filter(it => ks.every(k => it.lower.includes(k)));
+        }
         return list.slice(0, 200);
       });
       const selectedItem = computed(() => items.value.find(it => it.id === selectedId.value) || null);
-      const emptyText = computed(() => items.value.length ? '没有匹配的记录' : '还没有剪贴板记录');
+      const emptyText = computed(() => {
+        if (kind.value === 'image') return '还没有图片记录';
+        if (kind.value === 'file') return '还没有文件记录';
+        return items.value.length ? '没有匹配的记录' : '还没有剪贴板记录';
+      });
       watch(filtered, list => {
         if (selectedId.value && !list.some(it => it.id === selectedId.value)) selectedId.value = null;
       });
@@ -280,6 +350,18 @@
         selectedId.value = item.id;
       }
 
+      function setFilter(k) {
+        if (kind.value === k) return;
+        kind.value = k;
+        selectedId.value = null;
+        if (k === 'image') {
+          clearTimeout(debounceTimer);
+          keyword.value = '';
+          query.value = '';
+        }
+        focusSearch();
+      }
+
       function move(step) {
         if (!filtered.value.length) return;
         const i = filtered.value.findIndex(it => it.id === selectedId.value);
@@ -301,7 +383,8 @@
       const brief = s => s.length > 42 ? s.slice(0, 42) + '…' : s;
 
       function paste(item) {
-        event.value = '粘贴 → Safari：' + brief(item.body) + '（真实行为：关闭面板并模拟 ⌘V）';
+        const label = item.kind === 'image' ? '图片' : brief(item.body);
+        event.value = '粘贴 → Safari：' + label + '（真实行为：关闭面板并模拟 ⌘V）';
       }
 
       function copySelected() {
@@ -317,7 +400,7 @@
         items.value.splice(i, 1);
         const next = filtered.value[Math.min(i, filtered.value.length - 1)];
         selectedId.value = next ? next.id : null;
-        event.value = '⌘⌫ 删除：' + brief(it.body);
+        event.value = '⌘⌫ 删除：' + (it.kind === 'image' ? '图片' : brief(it.body));
       }
 
       function resetData() {
@@ -369,9 +452,10 @@
 
       return {
         items, keyword, selectedId, event, searchEl,
+        kind, filters,
         filtered, total, selectedItem, emptyText,
         relTime, fmtTime, highlight, select, paste, copySelected, deleteSelected,
-        resetData, onKeydown, focusSearch
+        setFilter, resetData, onKeydown, focusSearch
       };
     }
   }).use(ArcoVue).mount('#app');
