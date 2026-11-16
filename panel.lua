@@ -110,7 +110,7 @@ end
 local function buildPayload()
   local gen = db.generation()
   local kw = currentKind == "image" and {} or keywords(currentQuery)
-  local rows = db.search(kw, nil, currentKind)
+  local rows = db.searchDisplay(kw, nil, currentKind)
   local payload = {
     items = {},
     total = db.count(kw, currentKind),
@@ -146,18 +146,73 @@ local function markThumbs(payload)
   end
 end
 
+-- 只有 JS 回调确认执行过，才把 lastGen 记为最新，避免隐藏窗口被 WebKit
+-- 节流导致「以为预渲染好了、实际没跑」而显示旧内容
+local function markIfCurrent(gen, query, kind)
+  if db.generation() == gen and currentQuery == query and currentKind == kind then
+    lastGen, lastQuery, lastKind = gen, query, kind
+  end
+end
+
 local function sendItems()
   if not (wv and pageReady) then return end
   local payload, gen = buildPayload()
+  local q, k = currentQuery, currentKind
   local ok, err = pcall(function()
-    wv:evaluateJavaScript("window.render(" .. hs.json.encode(payload) .. ")")
+    wv:evaluateJavaScript("window.render(" .. hs.json.encode(payload) .. ")", function()
+      markIfCurrent(gen, q, k)
+      markThumbs(payload)
+    end)
   end)
-  if ok then
-    lastGen, lastQuery, lastKind = gen, currentQuery, currentKind
-    markThumbs(payload)
-  else
-    log.e("render failed: " .. tostring(err))
+  if not ok then log.e("render failed: " .. tostring(err)) end
+end
+
+local function evalPrepareForShow(payload, gen)
+  local ok, err = pcall(function()
+    wv:evaluateJavaScript("window.prepareForShow(" .. hs.json.encode(payload) .. ")", function()
+      markIfCurrent(gen, "", "all")
+      markThumbs(payload)
+    end)
+  end)
+  if not ok then log.e("prepare failed: " .. tostring(err)) end
+end
+
+-- 复制/删除后趁面板还藏着就把下一屏渲染好，⌘B 时只负责显示
+local refreshTimer
+
+local function cancelPendingPrepare()
+  if refreshTimer then
+    refreshTimer:stop()
+    refreshTimer = nil
   end
+end
+
+local function prepareHidden()
+  if not (wv and pageReady) or visible then return end
+  if db.generation() == lastGen and lastQuery == "" and lastKind == "all" then return end
+  local payload, gen = buildPayload()
+  local ok, err = pcall(function()
+    wv:evaluateJavaScript("window.prepare(" .. hs.json.encode(payload) .. ")", function()
+      if not visible then
+        markIfCurrent(gen, "", "all")
+        markThumbs(payload)
+      end
+    end)
+  end)
+  if not ok then log.e("prepare failed: " .. tostring(err)) end
+end
+
+local function onDbChange()
+  if visible then
+    sendItems()
+    return
+  end
+  if not pageReady then return end
+  cancelPendingPrepare()
+  refreshTimer = hs.timer.doAfter(0.15, function()
+    refreshTimer = nil
+    prepareHidden()
+  end)
 end
 
 local function applyFontScale()
@@ -239,6 +294,8 @@ local function hide(restoreFocus)
   cancelDelayed()
   stopDrag(false)
   visible = false
+  currentQuery = ""
+  currentKind = "all"
   focusedOnce = false
   pendingFocus = false
   if wv then wv:hide() end
@@ -305,6 +362,15 @@ local function copyItem(id)
   end
 end
 
+-- hs.timer.doAfter 返回的 timer 必须保留引用，否则会被 GC 回收、回调不执行
+local function schedulePaste(fn, delay)
+  if pasteTimer then pasteTimer:stop() end
+  pasteTimer = hs.timer.doAfter(delay, function()
+    pasteTimer = nil
+    fn()
+  end)
+end
+
 local function performPaste()
   pasteScheduled = false
   if not visible then return end
@@ -320,10 +386,10 @@ local function performPaste()
     if front and front:bundleID() == targetBundle then
       hs.eventtap.keyStroke({ "cmd" }, "v", 0, target)
     elseif hs.timer.secondsSinceEpoch() < deadline then
-      hs.timer.doAfter(0.03, attempt)
+      schedulePaste(attempt, 0.03)
     end
   end
-  hs.timer.doAfter(0.02, attempt)
+  schedulePaste(attempt, 0.02)
 end
 
 local function pasteItem(id)
@@ -390,7 +456,6 @@ local function onMessage(msg)
     startDrag(tonumber(body.x), tonumber(body.y))
   elseif t == "delete" then
     db.delete(body.id)
-    sendItems()
   elseif t == "copy" then
     copyItem(body.id)
   elseif t == "paste" then
@@ -431,11 +496,13 @@ local function create()
 end
 
 local wakeWatcher
+local unsubscribe
 
 function M.start()
   if wakeWatcher then return end
   hsApp = hs.application.get("Hammerspoon")
   create()
+  unsubscribe = db.onChange(onDbChange)
   wakeWatcher = hs.caffeinate.watcher.new(function(event)
     if event == hs.caffeinate.watcher.systemDidWake and visible then
       hide(false)
@@ -445,6 +512,11 @@ function M.start()
 end
 
 function M.stop()
+  cancelPendingPrepare()
+  if unsubscribe then
+    unsubscribe()
+    unsubscribe = nil
+  end
   cancelDelayed()
   stopDrag(false)
   if wakeWatcher then
@@ -483,6 +555,7 @@ end
 
 function M.show()
   if not wv then create() end
+  cancelPendingPrepare()
   cancelDelayed()
   local front = hs.application.frontmostApplication()
   targetBundle = front and front:bundleID()
@@ -498,17 +571,14 @@ function M.show()
     lastFrame = f
   end
 
-  -- 面板出现前先在隐藏状态把内容准备好，显示时直接是成品
+  -- 先触发激活（异步完成），后面的准备/显示与它重叠，键盘焦点更早到位
+  if not hsApp then hsApp = hs.application.get("Hammerspoon") end
+  if hsApp then hsApp:activate() end
+
   if pageReady then
     if db.generation() ~= lastGen or lastQuery ~= "" or lastKind ~= "all" then
       local payload, gen = buildPayload()
-      local ok = pcall(function()
-        wv:evaluateJavaScript("window.prepare(" .. hs.json.encode(payload) .. ")")
-      end)
-      if ok then
-        lastGen, lastQuery, lastKind = gen, "", "all"
-        markThumbs(payload)
-      end
+      evalPrepareForShow(payload, gen)
     else
       wv:evaluateJavaScript("window.prepareEmpty()")
     end
@@ -517,8 +587,6 @@ function M.show()
   wv:show()
   wv:bringToFront()
   visible = true
-  if not hsApp then hsApp = hs.application.get("Hammerspoon") end
-  if hsApp then hsApp:activate() end
 end
 
 function M.hide()

@@ -4,9 +4,24 @@ local config = require("ClipHistory.config")
 local M = {}
 local db
 local generation = 0
+local listeners = {}
 
 function M.generation()
   return generation
+end
+
+function M.onChange(fn)
+  listeners[#listeners + 1] = fn
+  return function()
+    for i = #listeners, 1, -1 do
+      if listeners[i] == fn then table.remove(listeners, i) end
+    end
+  end
+end
+
+local function changed()
+  generation = generation + 1
+  for _, fn in ipairs(listeners) do pcall(fn) end
 end
 
 local function shq(s)
@@ -156,7 +171,7 @@ function M.insert(item)
       item.paths, item.size_bytes or 0, existing)
     stmt:step()
     stmt:finalize()
-    generation = generation + 1
+    changed()
     return existing
   end
 
@@ -169,7 +184,7 @@ function M.insert(item)
   if item.data then stmt:bind_blob(3, item.data) end
   stmt:step()
   stmt:finalize()
-  generation = generation + 1
+  changed()
   return tonumber(db:last_insert_rowid())
 end
 
@@ -201,12 +216,11 @@ local function buildWhere(keywords, kind)
   return where, binds
 end
 
-function M.search(keywords, limit, kind)
+local function searchRows(cols, keywords, limit, kind)
   limit = limit or config.searchLimit
   local where, binds = buildWhere(keywords, kind)
 
-  local sql = [[SELECT id, kind, body, src_bundle, src_name, created_at, size_bytes,
-    uti, paths, thumb FROM items]]
+  local sql = "SELECT " .. cols .. " FROM items"
   if #where > 0 then sql = sql .. " WHERE " .. table.concat(where, " AND ") end
   sql = sql .. " ORDER BY created_at DESC, id DESC LIMIT " .. limit
 
@@ -217,6 +231,17 @@ function M.search(keywords, limit, kind)
   for row in stmt:nrows() do out[#out + 1] = row end
   stmt:finalize()
   return out
+end
+
+function M.search(keywords, limit, kind)
+  return searchRows("id, kind, body, src_bundle, src_name, created_at, size_bytes, uti, paths, thumb",
+    keywords, limit, kind)
+end
+
+-- 面板列表只需要前 300 字，让 SQLite 直接截断，避免把超长条目整段读进 Lua
+function M.searchDisplay(keywords, limit, kind)
+  return searchRows("id, kind, substr(body, 1, 300) AS body, src_bundle, src_name, created_at, size_bytes, uti, paths, thumb",
+    keywords, limit, kind)
 end
 
 function M.count(keywords, kind)
@@ -238,7 +263,7 @@ function M.delete(id)
   stmt:bind_values(tonumber(id))
   stmt:step()
   stmt:finalize()
-  generation = generation + 1
+  changed()
   return true
 end
 
@@ -252,7 +277,7 @@ function M.cleanupBinary(days)
   stmt:finalize()
   local ok, n = pcall(function() return db:changes() end)
   n = (ok and tonumber(n)) or 0
-  if n > 0 then generation = generation + 1 end
+  if n > 0 then changed() end
   return n
 end
 

@@ -483,7 +483,13 @@
         pendingIndex = -1;
       }
 
+      // 后台预热：只替换数据，不动用户可能已经在输入的搜索词
       window.prepare = function (payload) {
+        applyItems(payload);
+      };
+
+      // 显示前同步准备：重置上一轮的搜索/分类/选中状态
+      window.prepareForShow = function (payload) {
         clearInput();
         applyItems(payload);
         nextTick(focusSearch);
