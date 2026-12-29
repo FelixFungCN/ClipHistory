@@ -392,6 +392,15 @@ local function performPaste()
   schedulePaste(attempt, 0.02)
 end
 
+local function recopyItem(item)
+  local bundle, name = targetBundle, nil
+  if bundle then
+    local app = hs.application.get(bundle)
+    if app then name = app:name() end
+  end
+  db.recopy(item.id, bundle or item.src_bundle, name or item.src_name)
+end
+
 local function pasteItem(id)
   if pasteScheduled then return end
   local item = db.get(id)
@@ -400,14 +409,17 @@ local function pasteItem(id)
 
   if kind == "text" then
     setText(item.body)
+    recopyItem(item)
     performPaste()
   elseif kind == "image" then
     if not setImage(item) then toast("写入剪贴板失败"); return end
+    recopyItem(item)
     performPaste()
   elseif kind == "file" then
     local paths, exist = existingPaths(item)
     if #exist == 0 then toast("文件已不存在"); return end
     if not setFiles(exist) then toast("写入剪贴板失败"); return end
+    recopyItem(item)
     if #exist < #paths then
       toast(string.format("已粘贴 %d/%d 个文件（%d 个已不存在）", #exist, #paths, #paths - #exist))
       pasteScheduled = true

@@ -257,6 +257,19 @@ function M.count(keywords, kind)
   return n
 end
 
+-- 从历史粘贴后按「重新复制一次」处理：与 insert 命中已有条目时一致，刷新时间、来源
+function M.recopy(id, src_bundle, src_name)
+  local stmt = db:prepare([[UPDATE items
+    SET created_at = ?, src_bundle = ?, src_name = ?
+    WHERE id = ?]])
+  if not stmt then return false end
+  stmt:bind_values(os.time(), src_bundle, src_name, tonumber(id))
+  stmt:step()
+  stmt:finalize()
+  changed()
+  return true
+end
+
 function M.delete(id)
   local stmt = db:prepare("DELETE FROM items WHERE id = ?")
   if not stmt then return false end
