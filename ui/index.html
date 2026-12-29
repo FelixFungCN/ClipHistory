@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ClipHistory · 面板样式 demo</title>
+<title>ClipHistory 面板样式 demo</title>
 <link rel="stylesheet" href="./vendor/arco.css">
 <style>
   /* 性能取舍：面板内不使用任何过渡/动画，交互即时生效；列表行 contain 隔离重绘 */
@@ -125,7 +125,7 @@
     font-size: 11px; line-height: 16px;
     background: var(--color-fill-2); color: var(--color-text-2);
   }
-  .hints .sep { color: var(--color-text-4); }
+  .hints .sep { color: var(--color-text-4); white-space: pre; }
 
   .demo-status {
     width: 720px; min-height: 18px;
@@ -139,7 +139,7 @@
 <div id="app" v-cloak>
   <div class="demo-shell">
     <div class="demo-bar">
-      <div class="demo-title">ClipHistory<span>Arco Design Vue · 720 × 520 · 无动效</span></div>
+      <div class="demo-title">ClipHistory<span>Arco Design Vue 720 × 520 无动效</span></div>
       <div class="demo-actions">
         <a-button size="small" @click="resetData">重置数据</a-button>
       </div>
@@ -227,10 +227,10 @@
         <span v-else-if="filtered.length !== total">{{ filtered.length }} / {{ total }} 条</span>
         <span v-else>{{ total }} 条</span>
         <span class="hints">
-          <kbd>↑↓</kbd>选择<span class="sep">·</span>
-          <kbd>Enter/双击</kbd>粘贴<span class="sep">·</span>
-          <kbd>⌘C</kbd>复制<span class="sep">·</span>
-          <kbd>⌘⌫</kbd>删除<span class="sep">·</span>
+          <kbd>↑↓</kbd>选择<span class="sep"> </span>
+          <kbd>Enter/双击</kbd>粘贴<span class="sep"> </span>
+          <kbd>⌘C</kbd>复制<span class="sep"> </span>
+          <kbd>⌘⌫</kbd>删除<span class="sep"> </span>
           <kbd>Esc</kbd>关闭
         </span>
       </div>
@@ -284,7 +284,7 @@
       const query = ref('');
       const kind = ref('all');
       const selectedId = ref(null);
-      const event = ref('面板就绪 · 输入即搜，Enter 粘贴');
+      const event = ref('面板就绪：输入即搜，Enter 粘贴');
       const searchEl = ref(null);
       const filters = [
         { key: 'all', label: '全部' },
@@ -428,7 +428,7 @@
         }
         if (e.key === 'Escape') {
           e.preventDefault();
-          event.value = 'Esc · 关闭面板（demo 中不关闭）';
+          event.value = 'Esc 关闭面板（demo 中不关闭）';
         }
       }
 

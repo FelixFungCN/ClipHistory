@@ -126,7 +126,7 @@
     font-size: calc(11px * var(--fs)); line-height: calc(16px * var(--fs));
     background: var(--color-fill-2); color: var(--color-text-2);
   }
-  .hints .sep { color: var(--color-text-4); }
+  .hints .sep { color: var(--color-text-4); white-space: pre; }
 
   .clip-toast {
     position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%);
@@ -229,10 +229,10 @@
       <span v-else-if="items.length !== total">{{ items.length }} / {{ total }} 条</span>
       <span v-else>{{ total }} 条</span>
       <span class="hints">
-        <kbd>↑↓</kbd>选择<span class="sep">·</span>
-        <kbd>Enter/双击</kbd>粘贴<span class="sep">·</span>
-        <kbd>⌘C</kbd>复制<span class="sep">·</span>
-        <kbd>⌘⌫</kbd>删除<span class="sep">·</span>
+        <kbd>↑↓</kbd>选择<span class="sep"> </span>
+        <kbd>Enter/双击</kbd>粘贴<span class="sep"> </span>
+        <kbd>⌘C</kbd>复制<span class="sep"> </span>
+        <kbd>⌘⌫</kbd>删除<span class="sep"> </span>
         <kbd>Esc</kbd>关闭
       </span>
     </div>

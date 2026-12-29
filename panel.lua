@@ -306,8 +306,9 @@ local function hide(restoreFocus)
 end
 
 local function setText(body)
-  hs.pasteboard.setContents(body)
-  capture.markSelfWrite()
+  local ok = hs.pasteboard.setContents(body)
+  if ok then capture.markSelfWrite() end
+  return ok
 end
 
 local function setImage(item)
@@ -335,21 +336,33 @@ local function setFiles(paths)
   return ok
 end
 
+local function recopyItem(item)
+  local bundle, name = targetBundle, nil
+  if bundle then
+    local app = hs.application.get(bundle)
+    if app then name = app:name() end
+  end
+  db.recopy(item.id, bundle or item.src_bundle, name or item.src_name)
+end
+
 local function copyItem(id)
   local item = db.get(id)
   if not item then return end
   local kind = item.kind or "text"
 
   if kind == "text" then
-    setText(item.body)
+    if not setText(item.body) then toast("写入剪贴板失败"); return end
+    recopyItem(item)
     hide(true)
   elseif kind == "image" then
     if not setImage(item) then toast("写入剪贴板失败"); return end
+    recopyItem(item)
     hide(true)
   elseif kind == "file" then
     local paths, exist = existingPaths(item)
     if #exist == 0 then toast("文件已不存在"); return end
     if not setFiles(exist) then toast("写入剪贴板失败"); return end
+    recopyItem(item)
     if #exist < #paths then
       toast(string.format("已复制 %d/%d 个文件（%d 个已不存在）", #exist, #paths, #paths - #exist))
       hideTimer = hs.timer.doAfter(1.8, function()
@@ -390,15 +403,6 @@ local function performPaste()
     end
   end
   schedulePaste(attempt, 0.02)
-end
-
-local function recopyItem(item)
-  local bundle, name = targetBundle, nil
-  if bundle then
-    local app = hs.application.get(bundle)
-    if app then name = app:name() end
-  end
-  db.recopy(item.id, bundle or item.src_bundle, name or item.src_name)
 end
 
 local function pasteItem(id)
