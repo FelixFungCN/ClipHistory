@@ -1,0 +1,37 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - 'win-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Build NSIS installer and attach to release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: windows
+          tagName: ${{ github.ref_name }}
+          releaseName: ClipHistory for Windows ${{ github.ref_name }}
+          releaseBody: |
+            Windows 11 版 ClipHistory 安装包（NSIS，按用户安装，无需管理员权限）。
+
+            未签名：SmartScreen 提示时点「更多信息」→「仍要运行」。
+          releaseDraft: false
+          prerelease: false
+          args: --bundles nsis
