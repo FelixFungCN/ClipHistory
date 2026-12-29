@@ -1,5 +1,5 @@
 local M = {
-  version = "1.2.0",
+  version = "1.3.0",
   hotkey = { mods = { "cmd" }, key = "b" },
   dbPath = (os.getenv("HOME") or "") .. "/.hammerspoon/clipboard.db",
   panelWidth = 720,
