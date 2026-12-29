@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClipHistory 设置</title>
+<link rel="stylesheet" href="./vendor/arco.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei UI", "Microsoft YaHei", Arial, sans-serif;
+    color: var(--color-text-1);
+    background: var(--color-bg-1);
+    color-scheme: light;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  [v-cloak] { display: none; }
+  .wrap { padding: 20px 24px; }
+  .title { font-size: 18px; font-weight: 600; line-height: 26px; margin-bottom: 14px; }
+  .card {
+    background: var(--color-bg-2);
+    border: 1px solid var(--color-border-2);
+    border-radius: 10px;
+    padding: 0 16px;
+  }
+  .row {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--color-border-1);
+  }
+  .row:last-child { border-bottom: none; }
+  .row-label { font-size: 14px; line-height: 22px; font-weight: 500; }
+  .row-hint { margin-top: 2px; font-size: 12px; line-height: 18px; color: var(--color-text-3); }
+  .row-ctrl { display: flex; align-items: center; gap: 8px; flex: none; }
+  .hotkey-box {
+    min-width: 160px; height: 32px; padding: 0 12px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--color-border-2); border-radius: 6px;
+    background: var(--color-fill-1); color: var(--color-text-1);
+    font-size: 13px; font-variant-numeric: tabular-nums; cursor: pointer;
+  }
+  .hotkey-box:hover { background: var(--color-fill-2); }
+  .hotkey-box.recording { border-color: rgb(var(--primary-6)); color: rgb(var(--primary-6)); background: rgb(var(--primary-1)); }
+  .unit { font-size: 13px; color: var(--color-text-3); }
+  .err { margin-top: 10px; font-size: 12px; line-height: 18px; color: rgb(var(--danger-6)); }
+  .toast {
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+    max-width: calc(100% - 32px); padding: 6px 12px; border-radius: 8px;
+    background: rgba(0, 0, 0, .78); color: #fff; font-size: 12px; line-height: 18px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+</style>
+</head>
+<body>
+<div id="app" v-cloak>
+  <div class="wrap">
+    <div class="title">ClipHistory 设置</div>
+    <div class="card">
+      <div class="row">
+        <div>
+          <div class="row-label">全局热键</div>
+          <div class="row-hint">点击后按下新的组合键，保存后立即生效</div>
+        </div>
+        <div class="row-ctrl">
+          <div class="hotkey-box" :class="{ recording }" @click="startRecord">{{ hotkeyText }}</div>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <div class="row-label">开机自启</div>
+          <div class="row-hint">登录 Windows 后自动在托盘运行（默认关闭）</div>
+        </div>
+        <div class="row-ctrl">
+          <a-switch :model-value="autostart" @change="onAutostart"></a-switch>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <div class="row-label">图片与文件保留天数</div>
+          <div class="row-hint">文本永久保留；保存后立即按新天数清理一次</div>
+        </div>
+        <div class="row-ctrl">
+          <a-input-number :model-value="retentionDays" :min="1" :max="3650" :precision="0" @change="onRetention"></a-input-number>
+          <span class="unit">天</span>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <div class="row-label">面板字体缩放</div>
+          <div class="row-hint">当前 {{ fontScaleText }}，面板内也可用 Ctrl+= / Ctrl+- 调整</div>
+        </div>
+        <div class="row-ctrl">
+          <a-button @click="resetFont">复位为 1</a-button>
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <div class="row-label">版本</div>
+          <div class="row-hint">ClipHistory for Windows v{{ version }}</div>
+        </div>
+        <div class="row-ctrl"></div>
+      </div>
+    </div>
+    <div v-if="errorText" class="err">{{ errorText }}</div>
+  </div>
+  <div v-if="toastText" class="toast">{{ toastText }}</div>
+</div>
+<script src="./vendor/vue.global.prod.js"></script>
+<script src="./vendor/arco-vue.min.js"></script>
+<script>
+  const { createApp, ref, computed, onMounted, onBeforeUnmount, nextTick } = Vue;
+
+  function invoke(cmd, args) {
+    return window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+  }
+
+  createApp({
+    setup() {
+      const hotkeyLabel = ref('');
+      const recording = ref(false);
+      const pendingLabel = ref('');
+      const autostart = ref(false);
+      const retentionDays = ref(30);
+      const fontScale = ref(1);
+      const version = ref('');
+      const errorText = ref('');
+      const toastText = ref('');
+      let toastTimer = null;
+
+      const hotkeyText = computed(() => {
+        if (!recording.value) return hotkeyLabel.value || '加载中…';
+        return pendingLabel.value || '请按下快捷键（Esc 取消）';
+      });
+      const fontScaleText = computed(() => Number(fontScale.value).toFixed(2));
+
+      function toast(msg) {
+        toastText.value = msg;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toastText.value = ''; }, 1800);
+      }
+
+      function fail(e) {
+        errorText.value = String(e && e.message ? e.message : e);
+        setTimeout(() => { if (errorText.value) errorText.value = ''; }, 4000);
+      }
+
+      async function load() {
+        if (recording.value) return;
+        try {
+          const s = await invoke('get_settings');
+          const editing = document.activeElement && document.activeElement.tagName === 'INPUT';
+          hotkeyLabel.value = s.hotkeyLabel;
+          autostart.value = !!s.autostart;
+          if (!editing) retentionDays.value = s.retentionDays;
+          fontScale.value = s.fontScale;
+          version.value = s.version;
+        } catch (e) {}
+      }
+
+      const MOD_LABEL = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', win: 'Win' };
+      function modsOf(e) {
+        const mods = [];
+        if (e.ctrlKey) mods.push('ctrl');
+        if (e.altKey) mods.push('alt');
+        if (e.shiftKey) mods.push('shift');
+        if (e.metaKey) mods.push('win');
+        return mods;
+      }
+      function keyName(code) {
+        if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+        if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+        return code;
+      }
+
+      function startRecord() {
+        errorText.value = '';
+        recording.value = true;
+        pendingLabel.value = '';
+        nextTick(() => window.focus());
+      }
+
+      function cancelRecord() {
+        recording.value = false;
+        pendingLabel.value = '';
+      }
+
+      async function onRecordKeydown(e) {
+        if (!recording.value) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape') { cancelRecord(); return; }
+        if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) {
+          const mods = modsOf(e);
+          pendingLabel.value = mods.length ? mods.map(m => MOD_LABEL[m]).join('+') + '+…' : '';
+          return;
+        }
+        const mods = modsOf(e);
+        if (!mods.length) {
+          pendingLabel.value = '';
+          errorText.value = '需要至少包含 Ctrl / Alt / Shift / Win 之一';
+          return;
+        }
+        pendingLabel.value = mods.map(m => MOD_LABEL[m]).join('+') + '+' + keyName(e.code);
+        try {
+          const r = await invoke('set_hotkey', { hk: { mods, code: e.code } });
+          hotkeyLabel.value = r.hotkeyLabel;
+          recording.value = false;
+          pendingLabel.value = '';
+          errorText.value = '';
+          toast('热键已保存并生效');
+        } catch (err) {
+          recording.value = false;
+          pendingLabel.value = '';
+          fail(err);
+        }
+      }
+
+      async function onAutostart(val) {
+        autostart.value = !!val;
+        try {
+          await invoke('set_autostart', { enabled: !!val });
+          toast(val ? '已开启开机自启' : '已关闭开机自启');
+        } catch (e) {
+          autostart.value = !val;
+          fail(e);
+        }
+      }
+
+      async function onRetention(val) {
+        if (val === null || val === undefined || val === '') return;
+        let days = Math.round(Number(val));
+        if (!isFinite(days)) return;
+        days = Math.min(3650, Math.max(1, days));
+        try {
+          const r = await invoke('set_retention', { days });
+          retentionDays.value = r.retentionDays;
+          toast(r.removed > 0 ? `已保存，并清理了 ${r.removed} 条过期记录` : '已保存');
+        } catch (e) {
+          fail(e);
+        }
+      }
+
+      async function resetFont() {
+        try {
+          const v = await invoke('reset_font_scale');
+          fontScale.value = v;
+          toast('字体缩放已复位为 1');
+        } catch (e) {
+          fail(e);
+        }
+      }
+
+      let timer = null;
+      onMounted(() => {
+        window.addEventListener('keydown', onRecordKeydown, true);
+        window.addEventListener('focus', load);
+        load();
+        timer = setInterval(load, 1500);
+      });
+      onBeforeUnmount(() => {
+        window.removeEventListener('keydown', onRecordKeydown, true);
+        window.removeEventListener('focus', load);
+        clearInterval(timer);
+        clearTimeout(toastTimer);
+      });
+
+      return {
+        hotkeyLabel, recording, autostart, retentionDays, fontScale, version,
+        hotkeyText, fontScaleText, errorText, toastText,
+        startRecord, onAutostart, onRetention, resetFont
+      };
+    }
+  }).use(ArcoVue).mount('#app');
+</script>
+</body>
+</html>

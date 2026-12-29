@@ -4,6 +4,8 @@ Hammerspoon 上的本地剪贴板历史。支持文本、图片和文件，纯�
 
 ![ClipHistory 面板](docs/preview.png)
 
+> Windows 11 版（Rust + Tauri 2，代码在 [windows/](windows/README.md)）：功能与 Mac 版对齐，安装包见 [Releases](https://github.com/FelixFungCN/ClipHistory/releases) 的 `win-v*` 版本，用法、数据位置、备份与清空步骤等见 [windows/README.md](windows/README.md)。
+
 ## 使用
 
 - `⌘B` 打开/关闭面板（会接管所有 App 的 ⌘B）。

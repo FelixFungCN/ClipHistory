@@ -8,7 +8,7 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei UI", "Microsoft YaHei", Arial, sans-serif;
     color: var(--color-text-1);
     color-scheme: light;
     -webkit-font-smoothing: antialiased;
@@ -121,7 +121,7 @@
     min-width: 24px;
     padding: 0 5px; border-radius: 4px;
     display: inline-flex; align-items: center; justify-content: center;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei UI", "Microsoft YaHei", Arial, sans-serif;
     font-weight: 500;
     font-size: calc(11px * var(--fs)); line-height: calc(16px * var(--fs));
     background: var(--color-fill-2); color: var(--color-text-2);
@@ -231,8 +231,8 @@
       <span class="hints">
         <kbd>↑↓</kbd>选择<span class="sep"> </span>
         <kbd>Enter/双击</kbd>粘贴<span class="sep"> </span>
-        <kbd>⌘C</kbd>复制<span class="sep"> </span>
-        <kbd>⌘⌫</kbd>删除<span class="sep"> </span>
+        <kbd>{{ hintCopy }}</kbd>复制<span class="sep"> </span>
+        <kbd>{{ hintDelete }}</kbd>删除<span class="sep"> </span>
         <kbd>Esc</kbd>关闭
       </span>
     </div>
@@ -247,10 +247,16 @@
   const { createApp, ref, computed, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
 
   function post(type, data) {
+    const msg = Object.assign({ type }, data || {});
+    if (typeof window.__clipPost === 'function') {
+      try { window.__clipPost(msg); } catch (e) {}
+      return;
+    }
     try {
-      window.webkit.messageHandlers.cliphistory.postMessage(Object.assign({ type }, data || {}));
+      window.webkit.messageHandlers.cliphistory.postMessage(msg);
     } catch (e) {}
   }
+  const isWindows = window.__clipPlatform === 'windows';
 
   createApp({
     setup() {
@@ -261,6 +267,8 @@
       const kind = ref('all');
       const selectedId = ref(null);
       const searchEl = ref(null);
+      const hintCopy = isWindows ? 'Ctrl+C' : '⌘C';
+      const hintDelete = isWindows ? 'Ctrl+Backspace' : '⌘⌫';
       const filters = [
         { key: 'all', label: '全部' },
         { key: 'text', label: '文本' },
@@ -348,7 +356,7 @@
       function toast(msg) {
         toastText.value = msg;
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => { toastText.value = ''; }, 2000);
+        toastTimer = setTimeout(() => { toastText.value = ''; }, 1800);
       }
 
       window.toast = toast;
@@ -407,7 +415,7 @@
       window.focusSearch = focusSearch;
 
       function onKeydown(e) {
-        const mod = e.metaKey;
+        const mod = isWindows ? e.ctrlKey : e.metaKey;
         if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); changeFontScale(0.05); return; }
         if (mod && e.key === '-') { e.preventDefault(); changeFontScale(-0.05); return; }
         if (mod && e.key === '0') {
@@ -547,7 +555,7 @@
         kind, filters, toastText,
         selectedItem, emptyText,
         relTime, fmtTime, highlight, select, paste, copySelected, deleteSelected,
-        setFilter, onKeydown, focusSearch, onMouseDown
+        setFilter, onKeydown, focusSearch, onMouseDown, hintCopy, hintDelete
       };
     }
   }).use(ArcoVue).mount('#app');
